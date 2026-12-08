@@ -1,0 +1,7 @@
+# Downloaded third-party sources (run win98/bundle.sh fetch)
+bundle/
+
+# Secrets: never commit passwords or host private keys
+*.passwd
+host_key
+host_key.pub

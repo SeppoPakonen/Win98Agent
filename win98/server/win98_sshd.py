@@ -1,0 +1,228 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+#
+# Minimal SSH server for Windows 98 (Cygwin Python 2.5.2).
+#
+# Built on paramiko 1.7.4 (pure Python) + pycrypto 2.0.1 (Cygwin package
+# python-crypto). Serves password-authenticated "exec" and "shell" sessions
+# using plain pipes (no pty), so the client gets a non-interactive-ish shell.
+#
+# Python 2.5 rules: no "with" statement, no "except X as e", no str.format,
+# no print() call. Keep it that way: this file must run on the 98 machine.
+#
+# Usage:
+#   python win98_sshd.py --password-file win98sshd.passwd --host-key host_key
+#
+# Password file: first line is the password. Keep it out of git.
+
+import os
+import socket
+import subprocess
+import sys
+import threading
+import optparse
+
+import paramiko
+
+
+def log(msg):
+    sys.stderr.write(msg + "\n")
+    sys.stderr.flush()
+
+
+class Options(object):
+    pass
+
+
+class ShellServer(paramiko.ServerInterface):
+    """Per-connection SSH server interface."""
+
+    def __init__(self, opts):
+        self.opts = opts
+        self.event = threading.Event()
+        self.command = None  # set for "exec" requests, None for "shell"
+
+    def check_channel_request(self, kind, chanid):
+        if kind == "session":
+            return paramiko.OPEN_SUCCEEDED
+        return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+    def get_allowed_auths(self, username):
+        return "password"
+
+    def check_auth_password(self, username, password):
+        if username == self.opts.user and password == self.opts.password:
+            return paramiko.AUTH_SUCCESSFUL
+        return paramiko.AUTH_FAILED
+
+    def check_channel_pty_request(self, channel, term, width, height,
+                                  pixelwidth, pixelheight, modes):
+        # No real pty on Win98; accept the request and ignore it.
+        return True
+
+    def check_channel_shell_request(self, channel):
+        self.event.set()
+        return True
+
+    def check_channel_exec_request(self, channel, command):
+        self.command = command
+        self.event.set()
+        return True
+
+
+def pump_output(fd, chan, send):
+    """Copy bytes from a child pipe (fd) to the channel until EOF."""
+    try:
+        while True:
+            data = os.read(fd, 4096)
+            if not data:
+                break
+            send(data)
+    except (OSError, IOError, socket.error):
+        pass
+
+
+def pump_input(chan, proc):
+    """Copy bytes from the SSH channel into the child's stdin."""
+    try:
+        while True:
+            data = chan.recv(4096)
+            if not data:
+                break
+            proc.stdin.write(data)
+            proc.stdin.flush()
+    except (OSError, IOError, socket.error):
+        pass
+    try:
+        proc.stdin.close()
+    except (OSError, IOError):
+        pass
+
+
+def run_session(chan, srv, opts):
+    if srv.command is not None:
+        # exec: run the command string through the shell.
+        argv = srv.command
+        use_shell = True
+    else:
+        argv = [opts.shell, "-i"]
+        use_shell = False
+
+    proc = subprocess.Popen(argv, shell=use_shell,
+                            stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+
+    threads = [
+        threading.Thread(target=pump_output,
+                         args=(proc.stdout.fileno(), chan, chan.send)),
+        threading.Thread(target=pump_output,
+                         args=(proc.stderr.fileno(), chan, chan.send_stderr)),
+    ]
+    for t in threads:
+        t.setDaemon(True)
+        t.start()
+
+    inp = threading.Thread(target=pump_input, args=(chan, proc))
+    inp.setDaemon(True)
+    inp.start()
+
+    status = proc.wait()
+    # Let the output pumps drain before closing the channel.
+    for t in threads:
+        t.join(5)
+
+    if status < 0:
+        status = 1
+    chan.send_exit_status(status)
+
+
+def handle_client(client, addr, opts, host_key):
+    log("connection from %s:%d" % addr)
+    transport = None
+    try:
+        transport = paramiko.Transport(client)
+        transport.add_server_key(host_key)
+        srv = ShellServer(opts)
+        transport.start_server(server=srv)
+
+        chan = transport.accept(20)
+        if chan is None:
+            log("no channel opened by %s:%d" % addr)
+            return
+
+        srv.event.wait(10)
+        if not srv.event.is_set():
+            log("no shell/exec request from %s:%d" % addr)
+            return
+
+        log("session for %s from %s:%d (%s)" %
+            (opts.user, addr[0], addr[1],
+             srv.command is not None and "exec" or "shell"))
+        run_session(chan, srv, opts)
+        chan.close()
+    except (paramiko.SSHException, socket.error, OSError, IOError):
+        err = sys.exc_info()[1]
+        log("error with %s:%d: %s" % (addr[0], addr[1], str(err)))
+    finally:
+        if transport is not None:
+            transport.close()
+        try:
+            client.close()
+        except socket.error:
+            pass
+
+
+def parse_args():
+    parser = optparse.OptionParser(usage="%prog [options]")
+    parser.add_option("--host", default="0.0.0.0",
+                      help="address to listen on (default: %default)")
+    parser.add_option("--port", type="int", default=2222,
+                      help="TCP port to listen on (default: %default)")
+    parser.add_option("--user", default="win98",
+                      help="login user name (default: %default)")
+    parser.add_option("--password-file", default="win98sshd.passwd",
+                      help="file whose first line is the password")
+    parser.add_option("--host-key", default="host_key",
+                      help="PEM RSA host key file (see make_host_key.sh)")
+    parser.add_option("--shell", default="/bin/bash",
+                      help="shell used for interactive sessions")
+    opts, args = parser.parse_args()
+    if args:
+        parser.error("unexpected arguments: %s" % " ".join(args))
+    return opts
+
+
+def main():
+    opts = parse_args()
+
+    pf = open(opts.password_file, "r")
+    try:
+        opts.password = pf.readline().rstrip("\r\n")
+    finally:
+        pf.close()
+    if not opts.password:
+        log("password file %s is empty" % opts.password_file)
+        return 1
+
+    host_key = paramiko.RSAKey(filename=opts.host_key)
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind((opts.host, opts.port))
+    listener.listen(5)
+    log("listening on %s:%d as user %s" % (opts.host, opts.port, opts.user))
+
+    while True:
+        client, addr = listener.accept()
+        t = threading.Thread(target=handle_client,
+                             args=(client, addr, opts, host_key))
+        t.setDaemon(True)
+        t.start()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(0)
