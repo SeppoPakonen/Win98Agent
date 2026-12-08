@@ -113,8 +113,8 @@ def pump_output(fd, chan, send, crlf=False):
 def pump_input(chan, proc, echo=False):
     """Copy bytes from the SSH channel into the child's stdin.
 
-    With echo=True (interactive shell) the input is also echoed back, since
-    there is no real tty to do it. Enter arrives as CR, which bash wants as LF.
+    With echo=True the input is also echoed back. Enter arrives as CR, which
+    bash wants as LF.
     """
     try:
         while True:
@@ -168,8 +168,9 @@ def run_session(chan, srv, opts):
         t.setDaemon(True)
         t.start()
 
-    inp = threading.Thread(target=pump_input,
-                           args=(chan, proc, not use_shell))
+    # No server-side echo: the shell already echoes typed input (doubling it
+    # made "ls" show up as "llss").
+    inp = threading.Thread(target=pump_input, args=(chan, proc, False))
     inp.setDaemon(True)
     inp.start()
 
