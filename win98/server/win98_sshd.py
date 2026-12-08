@@ -43,7 +43,9 @@ class ShellServer(paramiko.ServerInterface):
 
     def __init__(self, opts):
         self.opts = opts
+        # threading.Event has no is_set() in Python 2.5, so use a plain flag.
         self.event = threading.Event()
+        self.requested = False
         self.command = None  # set for "exec" requests, None for "shell"
 
     def check_channel_request(self, kind, chanid):
@@ -65,11 +67,13 @@ class ShellServer(paramiko.ServerInterface):
         return True
 
     def check_channel_shell_request(self, channel):
+        self.requested = True
         self.event.set()
         return True
 
     def check_channel_exec_request(self, channel, command):
         self.command = command
+        self.requested = True
         self.event.set()
         return True
 
@@ -156,7 +160,7 @@ def handle_client(client, addr, opts, host_key):
             return
 
         srv.event.wait(10)
-        if not srv.event.is_set():
+        if not srv.requested:
             log("no shell/exec request from %s:%d" % addr)
             return
 
