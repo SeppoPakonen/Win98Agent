@@ -6,3 +6,4 @@ bundle/
 host_key
 host_key.pub
 *.pyc
+__pycache__/
