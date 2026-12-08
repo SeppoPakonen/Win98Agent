@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import optparse
+import traceback
 
 
 import win98_compat  # must come before paramiko (see that file)
@@ -167,6 +168,11 @@ def handle_client(client, addr, opts, host_key):
     except (paramiko.SSHException, socket.error, OSError, IOError):
         err = sys.exc_info()[1]
         log("error with %s:%d: %s" % (addr[0], addr[1], str(err)))
+    except Exception:
+        # Anything else would otherwise end this thread silently and leave
+        # the client waiting forever. Print the traceback so it can be seen.
+        log("unexpected error with %s:%d:" % (addr[0], addr[1]))
+        traceback.print_exc(file=sys.stderr)
     finally:
         if transport is not None:
             transport.close()
