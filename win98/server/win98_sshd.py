@@ -78,25 +78,45 @@ class ShellServer(paramiko.ServerInterface):
         return True
 
 
-def pump_output(fd, chan, send):
+# Byte constants that work on Python 2.5 (str) and Python 3 (bytes).
+CR = "\r".encode("ascii")
+LF = "\n".encode("ascii")
+CRLF = "\r\n".encode("ascii")
+
+
+def to_crlf(data):
+    """Terminal line endings: LF -> CRLF (no real pty, so do it here)."""
+    return data.replace(CRLF, LF).replace(LF, CRLF)
+
+
+def pump_output(fd, chan, send, crlf=False):
     """Copy bytes from a child pipe (fd) to the channel until EOF."""
     try:
         while True:
             data = os.read(fd, 4096)
             if not data:
                 break
+            if crlf:
+                data = to_crlf(data)
             send(data)
     except (OSError, IOError, socket.error):
         pass
 
 
-def pump_input(chan, proc):
-    """Copy bytes from the SSH channel into the child's stdin."""
+def pump_input(chan, proc, echo=False):
+    """Copy bytes from the SSH channel into the child's stdin.
+
+    With echo=True (interactive shell) the input is also echoed back, since
+    there is no real tty to do it. Enter arrives as CR, which bash wants as LF.
+    """
     try:
         while True:
             data = chan.recv(4096)
             if not data:
                 break
+            data = data.replace(CRLF, LF).replace(CR, LF)
+            if echo:
+                chan.send(to_crlf(data))
             proc.stdin.write(data)
             proc.stdin.flush()
     except (OSError, IOError, socket.error):
@@ -123,15 +143,18 @@ def run_session(chan, srv, opts):
 
     threads = [
         threading.Thread(target=pump_output,
-                         args=(proc.stdout.fileno(), chan, chan.send)),
+                         args=(proc.stdout.fileno(), chan, chan.send,
+                               not use_shell)),
         threading.Thread(target=pump_output,
-                         args=(proc.stderr.fileno(), chan, chan.send_stderr)),
+                         args=(proc.stderr.fileno(), chan, chan.send_stderr,
+                               not use_shell)),
     ]
     for t in threads:
         t.setDaemon(True)
         t.start()
 
-    inp = threading.Thread(target=pump_input, args=(chan, proc))
+    inp = threading.Thread(target=pump_input,
+                           args=(chan, proc, not use_shell))
     inp.setDaemon(True)
     inp.start()
 

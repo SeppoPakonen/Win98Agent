@@ -5,3 +5,4 @@ bundle/
 *.passwd
 host_key
 host_key.pub
+*.pyc
