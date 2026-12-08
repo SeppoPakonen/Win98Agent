@@ -6,6 +6,7 @@
 #   python make_host_key.py host_key
 import sys
 
+import win98_compat  # must come before paramiko (see that file)
 import paramiko
 
 

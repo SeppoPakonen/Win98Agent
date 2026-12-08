@@ -7,6 +7,7 @@ Server address (Linux side, this file server):
 Files to download with Internet Explorer 5 (Save Target As)
 into C:\win98agent\ :
     win98_sshd.py
+    win98_compat.py
     make_host_key.py
     paramiko-1.7.4.tar.gz
     readme.txt
