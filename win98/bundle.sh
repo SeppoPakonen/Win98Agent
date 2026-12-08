@@ -31,7 +31,7 @@ serve() {
     if [ ! -x "$VENV/bin/python" ]; then
         python3 -m venv "$VENV"
     fi
-    cp "$HERE/server/win98_sshd.py" "$HERE/server/make_host_key.py" "$BUNDLE/"
+    cp "$HERE/server/win98_sshd.py" "$HERE/server/make_host_key.py" "$HERE/readme.txt" "$BUNDLE/"
     echo "Serving $BUNDLE on http://$BIND:$PORT/ (Ctrl-C to stop)"
     cd "$BUNDLE"
     exec "$VENV/bin/python" -m http.server "$PORT" --bind "$BIND"
