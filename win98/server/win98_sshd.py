@@ -38,6 +38,38 @@ class Options(object):
     pass
 
 
+def load_authorized_keys(path):
+    """Return the set of (key type, base64 blob) pairs from authorized_keys.
+
+    Lines may carry options before the key type, and may have CRLF endings
+    if the file was edited on Windows. Comments and blank lines are skipped.
+    """
+    found = set()
+    try:
+        f = open(path, "r")
+    except IOError:
+        return found
+    try:
+        lines = f.readlines()
+    finally:
+        f.close()
+    for line in lines:
+        parts = line.strip().split()
+        if not parts or parts[0].startswith("#"):
+            continue
+        for i in range(len(parts) - 1):
+            if parts[i].startswith("ssh-"):
+                found.add((parts[i], parts[i + 1]))
+                break
+    return found
+
+
+def key_is_authorized(key, path):
+    # paramiko 1.7.4 only handles RSA keys here, so this only matches ssh-rsa.
+    entry = (key.get_name(), key.get_base64())
+    return entry in load_authorized_keys(path)
+
+
 class ShellServer(paramiko.ServerInterface):
     """Per-connection SSH server interface."""
 
@@ -57,10 +89,17 @@ class ShellServer(paramiko.ServerInterface):
         return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
     def get_allowed_auths(self, username):
-        return "password"
+        return "publickey,password"
 
     def check_auth_password(self, username, password):
         if username == self.opts.user and password == self.opts.password:
+            return paramiko.AUTH_SUCCESSFUL
+        return paramiko.AUTH_FAILED
+
+    def check_auth_publickey(self, username, key):
+        if username != self.opts.user:
+            return paramiko.AUTH_FAILED
+        if key_is_authorized(key, self.opts.authorized_keys):
             return paramiko.AUTH_SUCCESSFUL
         return paramiko.AUTH_FAILED
 
@@ -239,6 +278,10 @@ def parse_args():
                       help="PEM RSA host key file (see make_host_key.sh)")
     parser.add_option("--shell", default="/bin/bash",
                       help="shell used for interactive sessions")
+    parser.add_option("--authorized-keys",
+                      default=os.path.join(os.path.expanduser("~"),
+                                           ".ssh", "authorized_keys"),
+                      help="public keys allowed to log in (default: %default)")
     opts, args = parser.parse_args()
     if args:
         parser.error("unexpected arguments: %s" % " ".join(args))
