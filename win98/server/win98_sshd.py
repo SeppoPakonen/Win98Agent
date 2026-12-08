@@ -46,6 +46,9 @@ class ShellServer(paramiko.ServerInterface):
         # threading.Event has no is_set() in Python 2.5, so use a plain flag.
         self.event = threading.Event()
         self.requested = False
+        self.term = None
+        self.width = None
+        self.height = None
         self.command = None  # set for "exec" requests, None for "shell"
 
     def check_channel_request(self, kind, chanid):
@@ -63,7 +66,11 @@ class ShellServer(paramiko.ServerInterface):
 
     def check_channel_pty_request(self, channel, term, width, height,
                                   pixelwidth, pixelheight, modes):
-        # No real pty on Win98; accept the request and ignore it.
+        # No real pty on Win98, but remember the size and terminal type so
+        # the shell and programs such as ls can lay out output correctly.
+        self.term = term
+        self.width = width
+        self.height = height
         return True
 
     def check_channel_shell_request(self, channel):
@@ -136,7 +143,15 @@ def run_session(chan, srv, opts):
         argv = [opts.shell, "-i"]
         use_shell = False
 
-    proc = subprocess.Popen(argv, shell=use_shell,
+    env = dict(os.environ)
+    if srv.width:
+        env["COLUMNS"] = str(srv.width)
+    if srv.height:
+        env["LINES"] = str(srv.height)
+    if srv.term:
+        env["TERM"] = srv.term
+
+    proc = subprocess.Popen(argv, shell=use_shell, env=env,
                             stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)
