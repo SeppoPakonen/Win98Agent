@@ -7,3 +7,7 @@ host_key
 host_key.pub
 *.pyc
 __pycache__/
+
+# Third-party installers and archives: not source
+*.msi
+*.zip

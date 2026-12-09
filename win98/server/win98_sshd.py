@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import optparse
 import traceback
 
@@ -165,6 +166,10 @@ def pump_input(chan, proc, echo=False):
                 chan.send(to_crlf(data))
             proc.stdin.write(data)
             proc.stdin.flush()
+            if data.strip().lower() == "exit":
+                # The shell was told to exit; stop reading input so the
+                # session can end (see run_session).
+                break
     except (OSError, IOError, socket.error):
         pass
     try:
@@ -173,16 +178,40 @@ def pump_input(chan, proc, echo=False):
         pass
 
 
+def stop_after_input(inp, proc):
+    inp.join()
+    time.sleep(2)
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except AttributeError:
+            # Python 2.5 (Cygwin) has no Popen.kill.
+            os.kill(proc.pid, 15)
+
+
 def run_session(chan, srv, opts):
     if srv.command is not None:
-        # exec: run the command string through the shell.
-        argv = srv.command
-        use_shell = True
+        # exec: a one-line command. Bash-style shells get "-c"; any other
+        # shell gets the command string through the system shell.
+        if os.path.basename(opts.shell).lower().startswith("bash"):
+            argv = [opts.shell, "-c", srv.command]
+            use_shell = False
+        else:
+            argv = srv.command
+            use_shell = True
     else:
-        argv = [opts.shell, "-i"]
+        # bash needs -i for an interactive shell. COMMAND.COM does not
+        # know that flag, so it is passed only to bash-style shells.
+        argv = [opts.shell]
+        if os.path.basename(opts.shell).lower().startswith("bash"):
+            argv.append("-i")
         use_shell = False
 
     env = dict(os.environ)
+    if sys.platform == "win32" and os.path.basename(opts.shell).lower().startswith("bash"):
+        # Cygwin bash started from Windows inherits the Windows PATH, which has
+        # no Cygwin tools (uname, ls). Put the Cygwin bin directory first.
+        env["PATH"] = os.path.dirname(opts.shell) + ";" + env.get("PATH", "")
     if srv.width:
         env["COLUMNS"] = str(srv.width)
     if srv.height:
@@ -212,6 +241,13 @@ def run_session(chan, srv, opts):
     inp = threading.Thread(target=pump_input, args=(chan, proc, False))
     inp.setDaemon(True)
     inp.start()
+
+    if not use_shell:
+        # Interactive: once input has ended (exit typed, or the client closed
+        # the channel), give the shell a moment, then stop it. Without this a
+        # COMMAND.COM or bash that ignores EOF keeps the session open.
+        threading.Thread(target=stop_after_input,
+                         args=(inp, proc)).start()
 
     status = proc.wait()
     # Let the output pumps drain before closing the channel.
@@ -264,6 +300,17 @@ def handle_client(client, addr, opts, host_key):
             pass
 
 
+def default_shell():
+    if sys.platform == "win32":
+        # Cygwin bash from the standard install. It gives one-line commands
+        # and a working exit. COMMAND.COM is the fallback if Cygwin is absent.
+        bash = "C:\\cygwin\\bin\\bash.exe"
+        if os.path.exists(bash):
+            return bash
+        return os.environ.get("COMSPEC", "COMMAND.COM")
+    return "/bin/bash"
+
+
 def parse_args():
     parser = optparse.OptionParser(usage="%prog [options]")
     parser.add_option("--host", default="0.0.0.0",
@@ -276,11 +323,15 @@ def parse_args():
                       help="file whose first line is the password")
     parser.add_option("--host-key", default="host_key",
                       help="PEM RSA host key file (see make_host_key.sh)")
-    parser.add_option("--shell", default="/bin/bash",
-                      help="shell used for interactive sessions")
+    # Windows (Python 2.7 without Cygwin): COMSPEC, normally COMMAND.COM.
+    parser.add_option("--shell", default=default_shell(),
+                      help="shell used for interactive sessions (default: %default)")
+    # Default: authorized_keys beside this script. Win98 has no HOME, so the
+    # old ~/.ssh default never matched and every login fell back to password.
     parser.add_option("--authorized-keys",
-                      default=os.path.join(os.path.expanduser("~"),
-                                           ".ssh", "authorized_keys"),
+                      default=os.path.join(
+                          os.path.dirname(os.path.abspath(sys.argv[0])),
+                          "authorized_keys"),
                       help="public keys allowed to log in (default: %default)")
     opts, args = parser.parse_args()
     if args:
@@ -293,7 +344,10 @@ def main():
 
     pf = open(opts.password_file, "r")
     try:
-        opts.password = pf.readline().rstrip("\r\n")
+        # strip(), not rstrip("\r\n"): Windows COMMAND.COM "echo x > file"
+        # writes a trailing space before the redirect, and that space is
+        # not part of the password.
+        opts.password = pf.readline().strip()
     finally:
         pf.close()
     if not opts.password:

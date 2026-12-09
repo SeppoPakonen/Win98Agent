@@ -46,7 +46,7 @@ Open the Cygwin bash shell and run:
 4. MAKE HOST KEY AND PASSWORD
 -----------------------------
     python make_host_key.py host_key
-    echo yourpassword > win98sshd.passwd
+    echo yourpassword > win98sshd.passwd   (run in Cygwin bash, not COMMAND.COM)
 
 Use a real password. The file is plain text, so keep this on the
 home network only.
